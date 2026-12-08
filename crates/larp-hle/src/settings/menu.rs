@@ -590,17 +590,22 @@ fn players_step(s: &mut State, held: u32, fresh_vks: &[u8]) -> Option<bool> {
                 }
                 players::Step::Rename(player, name) => match xuser::rename(player, &name) {
                     Ok(name) => {
-                        let note = format!("{} is called {name} now.", xuser::default_gamertag(player));
+                        let note = larp_core::i18n::format(
+                            "players.renamed",
+                            &[&xuser::default_gamertag(player), &name],
+                        );
                         players::refresh(picker, &xuser::seats(), now, player, Some(note));
                     }
-                    Err(why) => picker.note = Some(format!("Not named: {why}.")),
+                    Err(why) => picker.note = Some(larp_core::i18n::format("players.not_named", &[&why])),
                 },
                 players::Step::Remove(player) => {
                     let label = xuser::gamertag_of(player);
                     let note = match xuser::remove(player) {
-                        Ok(Some(_)) => format!("{label} removed: their saves are in {}.", xuser::REMOVED),
-                        Ok(None) => format!("{label} removed."),
-                        Err(why) => format!("{label} not removed: {why}."),
+                        Ok(Some(_)) => {
+                            larp_core::i18n::format("players.removed_with_saves", &[&label, &xuser::REMOVED])
+                        }
+                        Ok(None) => larp_core::i18n::format("players.removed", &[&label]),
+                        Err(why) => larp_core::i18n::format("players.not_removed", &[&label, &why]),
                     };
                     players::refresh(picker, &xuser::seats(), now, player, Some(note));
                 }

@@ -15,6 +15,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime};
 
+use larp_core::i18n::{display_width, format, text};
 use larp_gpu::overlay::{Band, Panel, Row, Span, Tone};
 
 use super::menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
@@ -125,8 +126,8 @@ pub(super) fn choices(seats: &[Seat], now: SystemTime) -> Vec<Choice> {
             player: s.player,
             label: s.gamertag.clone(),
             saved: match s.saved {
-                Some(at) => format!("saved {}", age(now.duration_since(at).unwrap_or_default())),
-                None => "no saves yet".to_owned(),
+                Some(at) => saved_age(now.duration_since(at).unwrap_or_default()),
+                None => text("players.no_saves").to_owned(),
             },
             current: s.current,
             new: false,
@@ -136,8 +137,8 @@ pub(super) fn choices(seats: &[Seat], now: SystemTime) -> Vec<Choice> {
     if let Some(s) = seats.iter().find(|s| s.saved.is_none() && !s.current) {
         choices.push(Choice {
             player: s.player,
-            label: "New player".to_owned(),
-            saved: format!("starts as {}, with saves of its own", s.gamertag),
+            label: text("players.new").to_owned(),
+            saved: format("players.new_about", &[&s.gamertag]),
             current: false,
             new: true,
             name: own_name(s),
@@ -146,17 +147,34 @@ pub(super) fn choices(seats: &[Seat], now: SystemTime) -> Vec<Choice> {
     choices
 }
 
-/// How long ago, in words.
-fn age(ago: Duration) -> String {
+/// The suffix of a counted relative-time key. Russian also uses the
+/// singular form after 21, 31 and so on; Russian and Polish have a separate
+/// form after 2-4, except in the teens.
+fn count_suffix(language: &str, n: u64) -> &'static str {
+    match language {
+        "ru" if n % 10 == 1 && n % 100 != 11 => "",
+        "ru" | "pl" if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) => "_few",
+        "ru" | "pl" => "_many",
+        _ => "",
+    }
+}
+
+fn saved_count(unit: &str, n: u64) -> String {
+    let key = format!("players.saved_{unit}{}", count_suffix(larp_core::i18n::language(), n));
+    format(&key, &[&n])
+}
+
+/// When the saves last changed, in words.
+fn saved_age(ago: Duration) -> String {
     let minutes = ago.as_secs() / 60;
     match minutes {
-        0 => "just now".to_owned(),
-        1 => "a minute ago".to_owned(),
-        2..=59 => format!("{minutes} minutes ago"),
-        60..=119 => "an hour ago".to_owned(),
-        120..=1439 => format!("{} hours ago", minutes / 60),
-        1440..=2879 => "a day ago".to_owned(),
-        _ => format!("{} days ago", minutes / 1440),
+        0 => text("players.saved_now").to_owned(),
+        1 => text("players.saved_minute").to_owned(),
+        2..=59 => saved_count("minutes", minutes),
+        60..=119 => text("players.saved_hour").to_owned(),
+        120..=1439 => saved_count("hours", minutes / 60),
+        1440..=2879 => text("players.saved_day").to_owned(),
+        _ => saved_count("days", minutes / 1440),
     }
 }
 
@@ -300,9 +318,9 @@ fn list(p: &mut Picker, pressed: u32, keys: &[Key]) -> Step {
         });
     } else if pressed & RESET_ALL != 0 || keys.contains(&Key::Remove) {
         if c.current {
-            p.note = Some(format!("{} plays now: pick another player to remove this one.", c.label));
+            p.note = Some(format("players.remove_current", &[&c.label]));
         } else if c.new {
-            p.note = Some("The new player has no saves to remove.".to_owned());
+            p.note = Some(text("players.remove_new").to_owned());
         } else {
             p.note = None;
             p.mode = Mode::Removing;
@@ -456,51 +474,39 @@ fn buttons() -> PickerButtons {
 
 /// The hint lines of each of the picker's panels.
 struct Hints {
-    list: &'static [&'static str],
-    naming: &'static [&'static str],
-    removing: &'static [&'static str],
+    list: Vec<String>,
+    naming: Vec<String>,
+    removing: Vec<String>,
 }
 
 /// The hints naming `buttons`. The PlayStation symbols are characters the
 /// overlay's own font (Consolas) has, each as wide as a letter: the cross
 /// as U+00D7, the circle U+25CB, the square U+25A1, the triangle U+2206.
 fn hints(buttons: PickerButtons) -> Hints {
+    let pad = |confirm, cancel, rename, remove, case| Hints {
+        list: vec![
+            format("players.hint.list_pad", &[&confirm, &cancel]),
+            format("players.hint.name_pad", &[&rename, &remove]),
+        ],
+        naming: vec![
+            format("players.hint.naming_pad", &[&confirm, &rename, &case, &remove, &cancel]),
+            text("players.hint.naming_keyboard").to_owned(),
+        ],
+        removing: vec![format("players.hint.remove_pad", &[&confirm, &cancel])],
+    };
     match buttons {
-        PickerButtons::Xbox => Hints {
-            list: &[
-                "A / Enter: play as this player    B / Esc: keep the player",
-                "X / F2: name this player    Y / Del: remove this player",
-            ],
-            naming: &[
-                "A: type    X: delete    LB / RB: Aa    Y: done    B: back",
-                "Or the keyboard: type, Backspace, Enter: done, Esc: back",
-            ],
-            removing: &["A / Enter: remove    B / Esc: keep the player"],
-        },
-        PickerButtons::PlayStation => Hints {
-            list: &[
-                "\u{d7} / Enter: play as this player    \u{25cb} / Esc: keep the player",
-                "\u{25a1} / F2: name this player    \u{2206} / Del: remove this player",
-            ],
-            naming: &[
-                "\u{d7}: type    \u{25a1}: delete    L1 / R1: Aa    \u{2206}: done    \u{25cb}: back",
-                "Or the keyboard: type, Backspace, Enter: done, Esc: back",
-            ],
-            removing: &["\u{d7} / Enter: remove    \u{25cb} / Esc: keep the player"],
-        },
+        PickerButtons::Xbox => pad("A", "B", "X", "Y", "LB / RB"),
+        PickerButtons::PlayStation => pad("\u{d7}", "\u{25cb}", "\u{25a1}", "\u{2206}", "L1 / R1"),
         PickerButtons::Keys => Hints {
-            list: &[
-                "Enter: play as this player    Esc: keep the player",
-                "F2: name this player    Del: remove this player",
-            ],
-            naming: &["Type the name    Backspace: delete    Enter: done    Esc: back"],
-            removing: &["Enter: remove    Esc: keep the player"],
+            list: vec![text("players.hint.list_keys").to_owned(), text("players.hint.name_keys").to_owned()],
+            naming: vec![text("players.hint.naming_keys").to_owned()],
+            removing: vec![text("players.hint.remove_keys").to_owned()],
         },
     }
 }
 
-fn hint_rows(rows: &mut Vec<Row>, lines: &[&'static str]) {
-    rows.extend(lines.iter().map(|&line| plain(1, line, Tone::Dim)));
+fn hint_rows(rows: &mut Vec<Row>, lines: &[String]) {
+    rows.extend(lines.iter().map(|line| plain(1, line.as_str(), Tone::Dim)));
 }
 
 /// The picker's panel.
@@ -523,8 +529,8 @@ fn list_rows(p: &Picker) -> Vec<Row> {
     const LABEL_AT: u16 = 3;
     const SAVED_AT: u16 = 20;
     let mut rows = vec![
-        Row { band: Band::Title, spans: vec![span(1, "Who plays?", Tone::Heading)] },
-        plain(1, "Each player has saves of their own.", Tone::Dim),
+        Row { band: Band::Title, spans: vec![span(1, text("players.title"), Tone::Heading)] },
+        plain(1, text("players.about"), Tone::Dim),
     ];
     note_rows(p, &mut rows);
     rows.push(rule());
@@ -536,12 +542,12 @@ fn list_rows(p: &Picker) -> Vec<Row> {
             span(SAVED_AT, c.saved.as_str(), Tone::Dim),
         ];
         if c.current {
-            spans.push(span(SAVED_AT + 26, "playing now", Tone::Now));
+            spans.push(span(SAVED_AT + 26, text("players.playing_now"), Tone::Now));
         }
         rows.push(Row { band: if selected { Band::Selected } else { Band::Plain }, spans });
     }
     rows.push(rule());
-    hint_rows(&mut rows, hints(buttons()).list);
+    hint_rows(&mut rows, &hints(buttons()).list);
     rows
 }
 
@@ -552,7 +558,7 @@ fn naming_rows(p: &Picker, n: &Naming) -> Vec<Row> {
     let mut rows = vec![
         Row {
             band: Band::Title,
-            spans: vec![span(1, format!("Name for {}", xuser::default_gamertag(n.player)), Tone::Heading)],
+            spans: vec![span(1, format("players.name_title", &[&xuser::default_gamertag(n.player)]), Tone::Heading)],
         },
         plain(3, format!("{}_", n.text), Tone::Value),
     ];
@@ -575,36 +581,46 @@ fn naming_rows(p: &Picker, n: &Naming) -> Vec<Row> {
     let spans = SPECIALS
         .iter()
         .enumerate()
-        .map(|(c, (key, _))| {
+        .map(|(c, (_, special))| {
+            let key = match special {
+                Special::Case => "Aa",
+                Special::Space => text("players.key.space"),
+                Special::Delete => text("players.key.delete"),
+                Special::Done => text("players.key.done"),
+            };
             let selected = n.row == GRID.len() && n.col == c;
             let at = column;
-            column += key.len() as u16 + 4;
+            column += display_width(key) as u16 + 4;
             span(at, label(key, selected), if selected { Tone::Heading } else { Tone::Text })
         })
         .collect();
     rows.push(Row { band: Band::Plain, spans });
     rows.push(rule());
-    hint_rows(&mut rows, hints(buttons()).naming);
-    rows.push(plain(1, "An empty name gives the player its own name back.", Tone::Dim));
+    hint_rows(&mut rows, &hints(buttons()).naming);
+    rows.push(plain(1, text("players.name_empty"), Tone::Dim));
     rows
 }
 
 fn removing_rows(p: &Picker) -> Vec<Row> {
     let label = p.choices.get(p.cursor).map_or("", |c| c.label.as_str());
     let mut rows = vec![
-        Row { band: Band::Title, spans: vec![span(1, format!("Remove {label}?"), Tone::Heading)] },
-        plain(1, "Their saves leave the game: they are moved to the folder", Tone::Text),
-        plain(1, "removed-saves beside the saves, not deleted.", Tone::Text),
+        Row {
+            band: Band::Title,
+            spans: vec![span(1, format("players.remove_title", &[&label]), Tone::Heading)],
+        },
+        plain(1, text("players.remove_saves_1"), Tone::Text),
+        plain(1, text("players.remove_saves_2"), Tone::Text),
     ];
     note_rows(p, &mut rows);
     rows.push(rule());
-    hint_rows(&mut rows, hints(buttons()).removing);
+    hint_rows(&mut rows, &hints(buttons()).removing);
     rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn seat(player: u64, saved: Option<u64>, current: bool) -> Seat {
         Seat {
@@ -816,7 +832,7 @@ mod tests {
                 p.mode = mode;
                 p.note = Some("a line".to_owned());
                 let panel = panel(&p);
-                assert!(panel.columns >= 48);
+                assert!((48..=72).contains(&panel.columns));
                 assert!(!panel.rows.is_empty());
             }
         }
@@ -826,7 +842,7 @@ mod tests {
     fn hints_name_the_buttons_of_the_title_s_prompts() {
         let all = |b| {
             let h = hints(b);
-            h.list.iter().chain(h.naming).chain(h.removing).copied().collect::<Vec<&str>>()
+            h.list.into_iter().chain(h.naming).chain(h.removing).collect::<Vec<String>>()
         };
         let symbols = ['\u{d7}', '\u{25cb}', '\u{25a1}', '\u{2206}'];
         let xbox_names = ["A /", "B /", "X /", "Y /", "A:", "B:", "X:", "Y:", "LB"];
@@ -860,13 +876,89 @@ mod tests {
 
     #[test]
     fn ages_in_words() {
-        let m = |n: u64| age(Duration::from_secs(n * 60));
-        assert_eq!(m(0), "just now");
-        assert_eq!(m(1), "a minute ago");
-        assert_eq!(m(45), "45 minutes ago");
-        assert_eq!(m(61), "an hour ago");
-        assert_eq!(m(5 * 60), "5 hours ago");
-        assert_eq!(m(30 * 60), "a day ago");
-        assert_eq!(m(3 * 1440), "3 days ago");
+        let m = |n: u64| saved_age(Duration::from_secs(n * 60));
+        assert_eq!(m(0), "saved just now");
+        assert_eq!(m(1), "saved a minute ago");
+        assert_eq!(m(45), "saved 45 minutes ago");
+        assert_eq!(m(61), "saved an hour ago");
+        assert_eq!(m(5 * 60), "saved 5 hours ago");
+        assert_eq!(m(30 * 60), "saved a day ago");
+        assert_eq!(m(3 * 1440), "saved 3 days ago");
+    }
+
+    #[test]
+    fn slavic_count_forms_follow_the_number() {
+        assert_eq!(count_suffix("ru", 21), "");
+        assert_eq!(count_suffix("ru", 22), "_few");
+        assert_eq!(count_suffix("ru", 25), "_many");
+        assert_eq!(count_suffix("ru", 111), "_many");
+        assert_eq!(count_suffix("pl", 21), "_many");
+        assert_eq!(count_suffix("pl", 22), "_few");
+        assert_eq!(count_suffix("pl", 25), "_many");
+        assert_eq!(count_suffix("pl", 112), "_many");
+        assert_eq!(count_suffix("en", 22), "");
+        assert_eq!(count_suffix("tr", 22), "");
+    }
+
+    fn player_messages(source: &str) -> BTreeMap<&str, &str> {
+        source
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim().trim_end_matches(',');
+                let (key, value) = line.split_once("\": \"")?;
+                let key = key.strip_prefix('"')?;
+                if !key.starts_with("players.") {
+                    return None;
+                }
+                Some((key, value.strip_suffix('"').expect("a player message ends in a quote")))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_players_key_is_in_every_locale_and_fits_the_text_budget() {
+        let catalogs = [
+            ("en", include_str!("../../../../locales/en.json")),
+            ("de", include_str!("../../../../locales/de.json")),
+            ("es", include_str!("../../../../locales/es.json")),
+            ("fr", include_str!("../../../../locales/fr.json")),
+            ("it", include_str!("../../../../locales/it.json")),
+            ("pl", include_str!("../../../../locales/pl.json")),
+            ("pt-BR", include_str!("../../../../locales/pt-BR.json")),
+            ("ru", include_str!("../../../../locales/ru.json")),
+            ("tr", include_str!("../../../../locales/tr.json")),
+            ("zh-CN", include_str!("../../../../locales/zh-CN.json")),
+            ("zh-TW", include_str!("../../../../locales/zh-TW.json")),
+        ];
+        let english = player_messages(catalogs[0].1);
+        assert_eq!(english.len(), 48, "the complete players.* key set");
+        for (language, source) in catalogs {
+            let messages = player_messages(source);
+            assert_eq!(messages.keys().collect::<Vec<_>>(), english.keys().collect::<Vec<_>>(), "{language}");
+            for (key, message) in messages {
+                assert!(!message.is_empty(), "{language} {key}");
+                let sample = if key.starts_with("players.hint.") {
+                    message
+                        .replace("{0}", "A")
+                        .replace("{1}", "B")
+                        .replace("{2}", "LB / RB")
+                        .replace("{3}", "Y")
+                        .replace("{4}", "B")
+                } else if key.starts_with("players.saved_") {
+                    let count = if key.starts_with("players.saved_days") { "888" } else { "55" };
+                    message.replace("{0}", count)
+                } else {
+                    message.replace("{0}", "Player 2").replace("{1}", "removed-saves")
+                };
+                let budget = if key.starts_with("players.saved_") || key == "players.no_saves" {
+                    25 // SAVED_AT + 25 leaves a gap before "playing now" at 46.
+                } else if key == "players.new" {
+                    17
+                } else {
+                    72
+                };
+                assert!(display_width(&sample) <= budget, "{language} {key}: {} columns", display_width(&sample));
+            }
+        }
     }
 }

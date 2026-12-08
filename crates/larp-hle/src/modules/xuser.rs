@@ -249,16 +249,16 @@ static NAMES_NOW: Mutex<Option<BTreeMap<u64, String>>> = Mutex::new(None);
 /// `name` as a player's name: trimmed, its spaces single, 1 to [`NAME_MAX`]
 /// characters of letters, digits, spaces and - _ . ' (what the gamertag and
 /// the overlay's font take), with a letter or digit; or why not.
-pub fn valid_name(name: &str) -> Result<String, &'static str> {
+pub fn valid_name(name: &str) -> Result<String, String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
-        return Err("a name needs a letter or a digit");
+        return Err(larp_core::i18n::text("players.error.name_missing").to_owned());
     }
     if name.chars().count() > NAME_MAX {
-        return Err("a name has at most 15 characters");
+        return Err(larp_core::i18n::text("players.error.name_too_long").to_owned());
     }
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || " -_.'".contains(c)) {
-        return Err("a name has letters, digits, spaces and - _ . ' only");
+        return Err(larp_core::i18n::text("players.error.name_characters").to_owned());
     }
     Ok(name)
 }
@@ -328,14 +328,14 @@ pub fn remember_in(saves: &Path, player: u64) -> std::io::Result<()> {
 /// it was refused.
 pub fn rename_in(saves: &Path, player: u64, name: &str) -> Result<String, String> {
     if !(1..=PLAYERS).contains(&player) {
-        return Err("no such player".to_owned());
+        return Err(larp_core::i18n::text("players.error.no_such_player").to_owned());
     }
     let mut book = book_in(saves);
     let name = name.trim();
     if name.is_empty() || name == default_gamertag(player) {
         book.names.remove(&player);
     } else {
-        book.names.insert(player, valid_name(name).map_err(str::to_owned)?);
+        book.names.insert(player, valid_name(name)?);
     }
     write_book(saves, &book).map_err(|e| e.to_string())?;
     Ok(book.names.get(&player).cloned().unwrap_or_else(|| default_gamertag(player)))
@@ -354,10 +354,10 @@ pub fn remove_in(
     stamp: u64,
 ) -> Result<Option<PathBuf>, String> {
     if !(1..=PLAYERS).contains(&player) {
-        return Err("no such player".to_owned());
+        return Err(larp_core::i18n::text("players.error.no_such_player").to_owned());
     }
     if player == current {
-        return Err("the player playing now is not removed".to_owned());
+        return Err(larp_core::i18n::text("players.error.remove_current").to_owned());
     }
     let from = saves.join(format!("{:016X}", xuid_of(player)));
     let to = if from.exists() {
