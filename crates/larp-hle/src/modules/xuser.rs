@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::xasync::{self, AsyncBlock, E_ABORT, ProviderData};
 use super::xgameruntime::{
@@ -405,10 +405,23 @@ pub fn remove(player: u64) -> Result<Option<PathBuf>, String> {
     removed
 }
 
-/// The adds that wait for the picker's choice ([`choose`]): their blocks.
-static PICKING: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-/// The player each add finished with, by block, until the title reads it.
-static ADDED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// An add in flight: its block, its call (the context it was begun with:
+/// null for a silent add, a token of its own for one that waits for the
+/// picker) and the player it finishes with, `None` while it waits for the
+/// picker's choice ([`choose`]).
+struct Add {
+    block: usize,
+    call: usize,
+    player: Option<u64>,
+}
+
+/// The adds in flight, until the title reads the player or the call ends.
+/// The choice and a cancel each change them in one step under this lock,
+/// so an add cancelled while the choice is being made leaves nothing here.
+static ADDS: Mutex<Vec<Add>> = Mutex::new(Vec::new());
+/// The token the next add that waits for the picker is begun with: the
+/// choice finishes only that call, never a later one on the same block.
+static NEXT_PICK: AtomicUsize = AtomicUsize::new(1);
 /// Set by the overlay that shows the picker ([`picker_shown`]): without
 /// one, an add that asks for the system's picker adds the player signed in
 /// now, as before.
@@ -421,14 +434,13 @@ pub fn picker_shown(shown: bool) {
 
 /// Whether the title waits for a player to be picked.
 pub fn picking() -> bool {
-    !lock(&PICKING).is_empty()
+    lock(&ADDS).iter().any(|add| add.player.is_none())
 }
 
 /// The picker's choice: a player (signed in from now: its saves are the
 /// ones the title opens next) or `None` (cancelled: the title keeps the
 /// one it had). Finishes every add waiting for it.
 pub fn choose(player: Option<u64>) {
-    let waiting = std::mem::take(&mut *lock(&PICKING));
     let player = player.filter(|p| (1..=PLAYERS).contains(p));
     if let Some(player) = player {
         let before = CURRENT.swap(player, Ordering::AcqRel);
@@ -444,15 +456,33 @@ pub fn choose(player: Option<u64>) {
     } else {
         tracing::info!("user: the picker was cancelled, the title keeps its player");
     }
-    for block in waiting {
-        let block = block as *mut AsyncBlock;
-        match player {
-            Some(player) => {
-                lock(&ADDED).push((block as usize, player));
-                xasync::XAsyncComplete(block, S_OK, size_of::<Handle>());
-            }
-            None => xasync::XAsyncComplete(block, E_ABORT, 0),
-        }
+    finish_picks(take_picks(player), player);
+}
+
+/// The adds waiting for the picker, taken in one step: each given `player`
+/// (kept until the title reads it) or, with none, forgotten. Their blocks
+/// and calls, for [`finish_picks`].
+fn take_picks(player: Option<u64>) -> Vec<(usize, usize)> {
+    let mut adds = lock(&ADDS);
+    let taken = adds.iter().filter(|add| add.player.is_none()).map(|add| (add.block, add.call)).collect();
+    match player {
+        Some(player) => adds.iter_mut().filter(|add| add.player.is_none()).for_each(|add| add.player = Some(player)),
+        None => adds.retain(|add| add.player.is_some()),
+    }
+    taken
+}
+
+/// Finishes the calls [`take_picks`] took, each only if its block still
+/// holds that very call: one cancelled in between stays cancelled (the
+/// cancel took its add away, see [`add_provider`]) and a later add on the
+/// same block is left waiting for its own choice.
+fn finish_picks(taken: Vec<(usize, usize)>, player: Option<u64>) {
+    let (result, size) = match player {
+        Some(_) => (S_OK, size_of::<Handle>()),
+        None => (E_ABORT, 0),
+    };
+    for (block, call) in taken {
+        xasync::complete_with_context(block as *mut AsyncBlock, call, result, size);
     }
 }
 
@@ -479,24 +509,27 @@ extern "system" fn add_provider(op: u32, data: *const ProviderData) -> HRESULT {
     const BEGIN: u32 = 0;
     const GET_RESULT: u32 = 2;
     const CANCEL: u32 = 3;
+    const CLEANUP: u32 = 4;
     // SAFETY: the async runtime passes valid provider data.
     let data = unsafe { &*data };
-    let block = data.block as usize;
+    let (block, call) = (data.block as usize, data.context as usize);
+    let this = |add: &Add| add.block == block && add.call == call;
     match op {
         BEGIN => {
-            if data.context.is_null() {
-                lock(&ADDED).push((block, current()));
+            let player = (call == 0).then(current);
+            lock(&ADDS).push(Add { block, call, player });
+            if player.is_some() {
                 xasync::XAsyncComplete(data.block, S_OK, size_of::<Handle>());
-            } else {
-                lock(&PICKING).push(block);
             }
         }
         GET_RESULT => {
-            let mut added = lock(&ADDED);
-            let player = added.iter().position(|&(b, _)| b == block).map(|at| added.swap_remove(at).1);
+            let mut adds = lock(&ADDS);
+            let player = adds.iter().position(this).and_then(|at| adds.swap_remove(at).player);
             return put(data.buffer.cast::<Handle>(), handle_of(player.unwrap_or_else(current)));
         }
-        CANCEL => lock(&PICKING).retain(|&b| b != block),
+        // A cancel, or the call ending without its player read, forgets the
+        // add, whether it still waited for the choice or had one already.
+        CANCEL | CLEANUP => lock(&ADDS).retain(|add| !this(add)),
         _ => {}
     }
     S_OK
@@ -504,15 +537,23 @@ extern "system" fn add_provider(op: u32, data: *const ProviderData) -> HRESULT {
 
 /// Tells our add calls apart from other async calls on the same block.
 static ADD: u8 = 0;
-/// The context of an add that waits for the picker (any non-null pointer).
-static PICK: u8 = 0;
 
 /// Adds the player signed in now, silently; or, when the title asks for the
 /// system's account picker and an overlay shows ours, the player picked.
 extern "system" fn add_async(_: This, options: u32, block: *mut AsyncBlock) -> HRESULT {
     let pick = asks_picker(options, PICKER.load(Ordering::Acquire));
     tracing::info!(options, picker = pick, "XUserAddAsync");
-    let context = if pick { (&raw const PICK).cast_mut().cast() } else { std::ptr::null_mut() };
+    begin_add(block, pick)
+}
+
+/// Begins an add on `block`: a silent one, or (`pick`) one that waits for
+/// the picker's choice, its call given a token of its own as context.
+fn begin_add(block: *mut AsyncBlock, pick: bool) -> HRESULT {
+    let context = if pick {
+        std::ptr::without_provenance_mut(NEXT_PICK.fetch_add(1, Ordering::Relaxed))
+    } else {
+        std::ptr::null_mut()
+    };
     xasync::XAsyncBegin(block, context, (&raw const ADD).cast(), std::ptr::null(), Some(add_provider))
 }
 extern "system" fn add_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
@@ -796,6 +837,78 @@ mod player_tests {
         assert!(!asks_picker(4, true));
         assert!(!asks_picker(5, true));
         assert!(!asks_picker(0, false));
+    }
+
+    /// The choice finishes every add waiting: the tests that make one take
+    /// turns.
+    static ADDING: Mutex<()> = Mutex::new(());
+
+    /// The adds kept for `block`.
+    fn adds_on(block: *mut AsyncBlock) -> usize {
+        lock(&ADDS).iter().filter(|add| add.block == block as usize).count()
+    }
+
+    fn block() -> Box<AsyncBlock> {
+        Box::new(AsyncBlock {
+            queue: std::ptr::null(),
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        })
+    }
+
+    #[test]
+    fn an_add_cancelled_while_the_choice_finishes_it_stays_cancelled_and_leaves_no_player() {
+        let _turn = lock(&ADDING);
+        let mut block = block();
+        let b: *mut AsyncBlock = &mut *block;
+        assert_eq!(begin_add(b, true), S_OK);
+        assert_eq!(xasync::XAsyncGetStatus(b, false), xasync::E_PENDING);
+        assert_eq!(adds_on(b), 1);
+        // The choice takes the add; the title cancels it before it is finished.
+        let taken = take_picks(Some(2));
+        assert!(taken.iter().any(|&(at, _)| at == b as usize));
+        xasync::XAsyncCancel(b);
+        assert_eq!(xasync::XAsyncGetStatus(b, false), E_ABORT);
+        assert_eq!(adds_on(b), 0, "the cancel took the add with the player it was given");
+        finish_picks(taken.clone(), Some(2));
+        assert_eq!(xasync::XAsyncGetStatus(b, false), E_ABORT, "the cancel stays");
+        assert_eq!(adds_on(b), 0);
+        // The title begins a new add on the same block: the choice finishing
+        // late leaves it waiting, and it gets the player of its own choice.
+        assert_eq!(begin_add(b, true), S_OK);
+        finish_picks(taken, Some(2));
+        assert_eq!(xasync::XAsyncGetStatus(b, false), xasync::E_PENDING);
+        finish_picks(take_picks(Some(3)), Some(3));
+        assert_eq!(xasync::XAsyncGetStatus(b, false), S_OK);
+        let mut user: Handle = std::ptr::null();
+        assert_eq!(add_result(std::ptr::null(), b, &mut user), S_OK);
+        assert_eq!(player_of(user), Some(3));
+        assert_eq!(adds_on(b), 0, "read: nothing kept");
+    }
+
+    #[test]
+    fn a_cancelled_picker_or_cancelled_add_keeps_nothing_and_a_silent_add_is_the_player_now() {
+        let _turn = lock(&ADDING);
+        let mut block = block();
+        let b: *mut AsyncBlock = &mut *block;
+        // The picker cancelled: the add fails, nothing kept.
+        assert_eq!(begin_add(b, true), S_OK);
+        finish_picks(take_picks(None), None);
+        assert_eq!(xasync::XAsyncGetStatus(b, false), E_ABORT);
+        assert_eq!(adds_on(b), 0);
+        // The title cancels an add still waiting: the same.
+        assert_eq!(begin_add(b, true), S_OK);
+        xasync::XAsyncCancel(b);
+        assert_eq!(xasync::XAsyncGetStatus(b, false), E_ABORT);
+        assert_eq!(adds_on(b), 0);
+        // A silent add finishes at once with the player signed in now.
+        assert_eq!(begin_add(b, false), S_OK);
+        assert_eq!(xasync::XAsyncGetStatus(b, false), S_OK);
+        let mut user: Handle = std::ptr::null();
+        assert_eq!(add_result(std::ptr::null(), b, &mut user), S_OK);
+        assert_eq!(player_of(user), Some(current()));
+        assert_eq!(adds_on(b), 0);
     }
 
     #[test]
