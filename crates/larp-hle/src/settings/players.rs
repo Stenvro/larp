@@ -455,6 +455,9 @@ pub enum PickerButtons {
     PlayStation,
     /// The keyboard's keys only: the key-cap prompts.
     Keys,
+    /// A Nintendo pad's B, A, Y, X, L and R, by place: its B is where the
+    /// Xbox pad's A is.
+    Nintendo,
 }
 
 static BUTTONS: AtomicU8 = AtomicU8::new(PickerButtons::Xbox as u8);
@@ -468,6 +471,7 @@ fn buttons() -> PickerButtons {
     match BUTTONS.load(Ordering::Relaxed) {
         b if b == PickerButtons::PlayStation as u8 => PickerButtons::PlayStation,
         b if b == PickerButtons::Keys as u8 => PickerButtons::Keys,
+        b if b == PickerButtons::Nintendo as u8 => PickerButtons::Nintendo,
         _ => PickerButtons::Xbox,
     }
 }
@@ -497,6 +501,7 @@ fn hints(buttons: PickerButtons) -> Hints {
     match buttons {
         PickerButtons::Xbox => pad("A", "B", "X", "Y", "LB / RB"),
         PickerButtons::PlayStation => pad("\u{d7}", "\u{25cb}", "\u{25a1}", "\u{2206}", "L1 / R1"),
+        PickerButtons::Nintendo => pad("B", "A", "Y", "X", "L / R"),
         PickerButtons::Keys => Hints {
             list: vec![text("players.hint.list_keys").to_owned(), text("players.hint.name_keys").to_owned()],
             naming: vec![text("players.hint.naming_keys").to_owned()],
@@ -822,7 +827,7 @@ mod tests {
     #[test]
     fn every_panel_fits() {
         let mut p = picker(3);
-        for buttons in [PickerButtons::PlayStation, PickerButtons::Keys, PickerButtons::Xbox] {
+        for buttons in [PickerButtons::PlayStation, PickerButtons::Keys, PickerButtons::Nintendo, PickerButtons::Xbox] {
             name_picker_buttons(buttons);
             for mode in [
                 Mode::List,
@@ -860,7 +865,11 @@ mod tests {
         assert!(!keys.contains(symbols), "no pad symbol on the keyboard's hints");
         let xbox = all(PickerButtons::Xbox).concat();
         assert!(xbox.contains("A / Enter") && xbox.contains("LB / RB"));
-        for b in [PickerButtons::Xbox, PickerButtons::PlayStation, PickerButtons::Keys] {
+        // a Nintendo pad's labels by place: its B confirms, where the Xbox pad's A is
+        let nintendo = all(PickerButtons::Nintendo).concat();
+        assert!(nintendo.contains("B / Enter") && nintendo.contains("L / R"));
+        assert!(!nintendo.contains("A / Enter") && !nintendo.contains("LB"));
+        for b in [PickerButtons::Xbox, PickerButtons::PlayStation, PickerButtons::Keys, PickerButtons::Nintendo] {
             let h = hints(b);
             assert_eq!((h.list.len(), h.removing.len()), (2, 1), "{b:?}");
             assert!(!h.naming.is_empty(), "{b:?}");

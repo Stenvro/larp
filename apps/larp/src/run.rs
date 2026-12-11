@@ -169,6 +169,7 @@ pub fn run(
         larp_hle::settings::name_picker_buttons(match at_start {
             Some(Style::PlayStation) => larp_hle::settings::PickerButtons::PlayStation,
             Some(Style::KeyCaps) => larp_hle::settings::PickerButtons::Keys,
+            Some(Style::Nintendo) => larp_hle::settings::PickerButtons::Nintendo,
             None => larp_hle::settings::PickerButtons::Xbox,
         });
         let live = asked == PromptsAsked::Auto
