@@ -976,6 +976,33 @@ static DELETE: u8 = 0;
 static READ: u8 = 0;
 static SUBMIT: u8 = 0;
 
+/// The provider for the user behind `user` (see [`xuser::xuid_for_saves`]);
+/// a handle that is not a user of ours is refused and opens no folder.
+fn open_for(saves: &Path, user: *const c_void, config: Option<&str>) -> Result<Provider, HRESULT> {
+    let Some(xuid) = xuser::xuid_for_saves(user) else {
+        tracing::warn!(?user, "XGameSaveInitializeProvider: not a user of ours, no saves opened");
+        return Err(E_INVALIDARG);
+    };
+    tracing::debug!(xuid = format_args!("{xuid:016X}"), "XGameSaveInitializeProvider");
+    Provider::open(saves, xuid, config)
+}
+
+#[cfg(test)]
+#[test]
+fn a_handle_that_is_not_a_user_opens_no_save_folder() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let saves = std::env::temp_dir().join(format!("larp-not-a-user-{}-{unique}", std::process::id()));
+    std::fs::create_dir_all(&saves).unwrap();
+    // Neither a user of ours nor null: a value of the caller's own.
+    let stray = 0u64;
+    let result = open_for(&saves, (&raw const stray).cast(), None);
+    assert_eq!(result.err(), Some(E_INVALIDARG));
+    // No player's folder was opened or made for it: not the one signed in
+    // now, not any other.
+    assert_eq!(std::fs::read_dir(&saves).unwrap().count(), 0, "nothing under the saves");
+    let _ = std::fs::remove_dir_all(&saves);
+}
+
 extern "system" fn initialize_async(
     _: This,
     user: *const c_void,
@@ -988,11 +1015,9 @@ extern "system" fn initialize_async(
         Err(NO_ACCESS)
     } else {
         // The user the title opens it for: after its "change profile", the
-        // player picked (`xuser::choose`). Without one of ours, the player
-        // signed in now.
-        let xuid = xuser::xuid_of_handle(user).unwrap_or_else(xuser::xuid);
-        tracing::debug!(xuid = format_args!("{xuid:016X}"), "XGameSaveInitializeProvider");
-        Provider::open(&saves, xuid, text(config).as_deref()).map(|p| xasync::bytes(give(p)))
+        // player picked (`xuser::choose`). With no user, the player signed
+        // in now. A handle that is not one of ours opens nothing.
+        open_for(&saves, user, text(config).as_deref()).map(|p| xasync::bytes(give(p)))
     };
     xasync::finished_with(block, (&raw const INIT).cast(), result)
 }

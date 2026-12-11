@@ -108,9 +108,18 @@ pub fn xuid() -> u64 {
 }
 
 /// The id of the user behind `handle`, one of ours, or `None` for anything
-/// else (a title passing no user).
+/// else: no user, or a handle that is not one of [`USERS`].
 pub fn xuid_of_handle(handle: *const c_void) -> Option<u64> {
     player_of(handle.cast()).map(xuid_of)
+}
+
+/// Whose saves a title opens with `handle`: that player's for one of our
+/// handles, the player signed in now for no user at all (null), and nobody's
+/// (`None`) for any other handle. A handle that is not ours never falls back
+/// to the player signed in now: that would hand one player's folder to a
+/// call made for somebody else.
+pub fn xuid_for_saves(handle: *const c_void) -> Option<u64> {
+    if handle.is_null() { Some(xuid()) } else { xuid_of_handle(handle) }
 }
 
 /// Player n's gamertag without a name of its own: "Player", "Player 2"
@@ -802,6 +811,28 @@ mod player_tests {
             assert_eq!(book_in(&saves).playing, None, "{value:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_handle_that_is_not_ours_opens_nobodys_saves() {
+        // No user at all is the player signed in now.
+        assert_eq!(xuid_for_saves(std::ptr::null()), Some(xuid()));
+        for player in 1..=PLAYERS {
+            assert_eq!(xuid_for_saves(handle_of(player).cast()), Some(xuid_of(player)));
+        }
+        // Not one of ours: a value of the title's own, an address inside a
+        // user but not its start, one past the last user, a small number.
+        // None of them is the player signed in now, or any other player.
+        let stray = 0u64;
+        let inside = handle_of(2).cast::<u8>().wrapping_add(1);
+        let past = USERS.as_ptr().wrapping_add(USERS.len());
+        let small = std::ptr::without_provenance::<c_void>(0x10);
+        let not_ours: [*const c_void; 4] =
+            [(&raw const stray).cast(), inside.cast(), past.cast(), small];
+        for handle in not_ours {
+            assert_eq!(xuid_of_handle(handle), None, "{handle:?}");
+            assert_eq!(xuid_for_saves(handle), None, "{handle:?}");
+        }
     }
 
     #[test]
