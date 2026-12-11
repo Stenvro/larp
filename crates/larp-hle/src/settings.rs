@@ -22,6 +22,7 @@ mod extra;
 mod file;
 mod look;
 mod menu;
+pub mod pause;
 mod players;
 pub mod recommend;
 mod share;
