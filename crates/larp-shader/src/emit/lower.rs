@@ -17572,19 +17572,22 @@ impl<'a> Lower<'a> {
             // back a grid of 1/256 of a texel, D3D's 8 subtexel bits, and (5 - 1/128) / 32 reads
             // texel 4 there, which a 1/64 grid would round to 5. On NVIDIA, u = n * (1 / w) a few
             // ULPs above an edge reads the texel before it, where the console rounds to the one
-            // after.
+            // after; an RX 9070 XT (RDNA 4, driver 32.0.32029.2010) reads the texel before it at
+            // u = n / w and at n * (1 / w) for about half of n where w is not a power of two (852
+            // of 1,712 at w = 1712, 510 of 1,280 at w = 1280; none with the move).
             //
-            // For the programs `by_hash::ROUNDED_POINT_SAMPLES` names (each entry says which of its
-            // samples read at edges and what the texel before breaks), the coordinates move up by
-            // 1/512 of a texel of the level the host reads, half that grid step. That moves only
-            // coordinates within 1/512 of a texel below an edge, which a rounding grid of 1/256 or
-            // coarser sends to the texel after it; a coordinate further below reads what it read
-            // before. Every other program truncates as the host does: the grid of the console's own
-            // part is not measured. Unnormalised coordinates, implicit levels, cubes, gathers,
+            // So the coordinates move up by 1/512 of a texel of the level the host reads, half that
+            // grid step. That moves only coordinates within 1/512 of a texel below an edge, which a
+            // rounding grid of 1/256 or coarser sends to the texel after it; a coordinate further
+            // below reads what it read before. In every program: the sun shadow's min/max pyramid
+            // (52a86f2c41d1882b, whose levels 4 to 7 held blocks one texel up and left without it,
+            // so the tile classifier called 16x16 tiles of lit ground shadowed) was the first found,
+            // and 3,365 of 19,090 listed programs take such samples, the sun shadow's tile
+            // classifier and tiled cascade programs among them. The grid of the console's own part
+            // is not measured. Unnormalised coordinates, implicit levels, cubes, gathers,
             // samplers with a linear mip filter, and samplers from the heap or chosen by control
             // flow are left alone.
             if op == 62
-                && super::by_hash::current_lowering().rounded_points
                 && !*unorm
                 && kind != 5
                 && let Source::Constant(w) = ss
@@ -20350,16 +20353,11 @@ pub(in crate::emit) mod int_image_load_tests {
     }
 
     /// An `image_sample_lz` (2D) through an immediate sampler is lowered with one division per
-    /// spatial coordinate (the move toward the texel after an edge) only in a program
-    /// `by_hash::ROUNDED_POINT_SAMPLES` names and only when the sampler rounds its point samples,
-    /// so on any host, without a GPU.
+    /// spatial coordinate (the move toward the texel after an edge) only when the sampler rounds
+    /// its point samples, so on any host, without a GPU.
     #[test]
     fn only_rounding_point_samplers_move_both_coordinates() {
-        use super::super::by_hash::{Lowering, enter_lowering};
-
-        let divisions = |listed: bool, word0, word2| {
-            let lowering = Lowering { rounded_points: listed, ..Lowering::default() };
-            let _lowering = enter_lowering(lowering);
+        let divisions = |word0, word2| {
             let mut sampler = Vec::new();
             for (reg, word) in [(24, word0), (25, 0), (26, word2), (27, 0)] {
                 sampler.extend([s_mov_b32(reg, 0xFF), word]);
@@ -20377,12 +20375,11 @@ pub(in crate::emit) mod int_image_load_tests {
             count
         };
         let clamp = 2 | 2 << 3 | 2 << 6;
-        assert_eq!(divisions(true, clamp, 0), 2);
-        assert_eq!(divisions(false, clamp, 0), 0, "program not listed");
-        assert_eq!(divisions(true, clamp | 1 << 27, 0), 0, "truncating sampler");
-        assert_eq!(divisions(true, clamp, 1 << 20), 0, "linear magnification");
-        assert_eq!(divisions(true, clamp, 1 << 22), 0, "linear minification");
-        assert_eq!(divisions(true, clamp, 2 << 26), 0, "linear mip filter");
+        assert_eq!(divisions(clamp, 0), 2);
+        assert_eq!(divisions(clamp | 1 << 27, 0), 0, "truncating sampler");
+        assert_eq!(divisions(clamp, 1 << 20), 0, "linear magnification");
+        assert_eq!(divisions(clamp, 1 << 22), 0, "linear minification");
+        assert_eq!(divisions(clamp, 2 << 26), 0, "linear mip filter");
     }
 
     /// The program's user data and DXIL, lowered with user-data rows adding the host's zero

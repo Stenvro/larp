@@ -1171,8 +1171,7 @@ pub(super) mod gpu {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// In a program `by_hash::ROUNDED_POINT_SAMPLES` names (the test stands in for one with
-    /// an override), a point sample through an immediate sampler whose truncation bit is clear
+    /// A point sample through an immediate sampler whose truncation bit is clear
     /// reads the texel a 1/256 grid of a texel rounds to (ties to even, then truncated): at
     /// u = n * (1 / w), the corners the title's shadow min/max mips read (the host read n - 1
     /// there for most n on NVIDIA), and below each edge by 1/1024 and 1/560 of a texel (texel
@@ -1182,16 +1181,6 @@ pub(super) mod gpu {
     /// sampler's bias, within the sampler's levels, and within a view of fewer levels.
     #[test]
     fn point_samples_on_a_texel_edge_read_the_texel_after_it() {
-        use super::super::by_hash::{Lowering, set_test_lowering};
-
-        struct Restore(Option<Lowering>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                set_test_lowering(self.0);
-            }
-        }
-        let listed = Lowering { rounded_points: true, ..Lowering::default() };
-        let _restore = Restore(set_test_lowering(Some(listed)));
         // A 1D row in a 2D texture. Its mips have widths 80, 40 and 20.
         let typed = Typed {
             slot: 1,
