@@ -96,7 +96,8 @@ On foot, `controls.ini` bindings are independent, not context-sensitive override
 - **Moving them:** set `LARP_CACHE_DIR` and `LARP_DATA_DIR` in the environment that starts `larp.exe`, or launch `larp.exe` directly. The compiled pipeline cache can be moved separately with `LARP_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `data\<title id>\settings.ini`. `larp.exe config` prints the paths actually in use.
 - **What is safe:** `cache` is derived data and can be recreated; `data` holds saves and must be kept. Both must stay outside the larp source tree, which refuses game-derived output inside it.
 - **If disk space is low:** Check which cache subfolder is growing. On builds with the [decoded cache space guard](https://github.com/larpcity/larp/pull/5356), `cache\dstorage` stops adding decoded results when another write would bring free space below 10 GiB, based on its latest free-space check. It checks again after roughly 256 MiB of writes and stops adding results if it cannot read the drive's free space. This guard leaves existing files in place and applies only to `dstorage`. To reclaim space, exit Larp and remove the derived cache files you no longer need. The next run may rebuild them.
-- **Pipeline and shader cache growth:** The 10 GiB free-space guard above applies only to `cache\dstorage`; it is not a total cache-size cap. `cache\pipelines\blobs-windows-v1-*` directories are scoped by GPU and driver, so older driver directories can remain after an update. Close all `larp` processes, keep the directories for GPUs/drivers you still use, and remove only directories for adapters/drivers you no longer use. If you switch back later, the pipeline blobs will be rebuilt. `cache\shaders` holds derived translations and can retain entries from older translator generations; it can be removed while `larp` is closed, but affected shaders will be translated again. These caches rebuild on demand, so the first use after cleanup may take longer.
+- **Pipeline cache growth:** The 10 GiB free-space guard above applies only to `cache\dstorage`; it is not a total cache-size cap. `cache\pipelines\blobs-windows-v1-*` directories are scoped by GPU and driver, so older driver directories can remain after an update. Close all `larp` processes, keep the directories for GPUs/drivers you still use, and remove only directories for adapters/drivers you no longer use. If you switch back later, the pipeline blobs will be rebuilt.
+- **Shader cache cleanup:** The `shaders` folder under the configured cache root has no disk size limit or automatic eviction. The 32 MiB limit covers queued writes in memory only. Old translations can accumulate across updates. To reclaim space, check the cache root with `larp.exe config`, close all processes sharing that cache, then remove only its `shaders` folder. Translations rebuild on demand, so first use may take longer.
 - **F10 playtime.** The counter measures elapsed time after the title starts, including loading and time spent paused or minimized. With all instances of `larp` closed, copy `<data_dir>\<title id>\playtime.txt` to back up the total, or delete just that file to reset it to zero.
 
 ---
@@ -129,7 +130,19 @@ Cautions: higher values use more card memory and GPU time. The frame-rate cost w
 
 ---
 
-### 17. Can more than one person play on this PC, each with their own saves?
+### 17. How do I reset LarpCity settings on Windows without losing my saves?
+
+If F10 is unavailable, you can reset the saved settings from File Explorer.
+
+1. Close LarpCity and open the title's data folder. With the bundled Windows launchers, this is usually `Larp\data\7952987A\`. With a custom launcher, check `LARP_DATA_DIR` or the `title` line in `play.log`; the title's data folder is the parent of the `storage` path shown there.
+2. Move `settings.ini` and `menu_style.ini` from that folder to a separate backup folder. Keep `saves\` and `storage\` in place.
+3. Launch the same profile again. LarpCity uses defaults for the missing settings files. If an old value returns, check `Larp\options.ini` and any `LARP_*` variables set by your launcher. To undo the reset, close LarpCity and restore the original files, replacing any copies created since the reset.
+
+This does not reset key bindings, which are kept in `controls.ini`. The `loaded custom controls.ini` line in `play.log` shows which file is in use. To reset the keys too, move each loaded file to a distinct backup filename or a separate backup subfolder, and record its original path. Do not put multiple copies with the same name into one backup folder: one can overwrite the other and make it unclear which original path to restore. Restart and recheck the log; if a different fallback `controls.ini` is loaded, back up that copy separately as well. LarpCity uses default bindings only when no readable `controls.ini` candidate remains; see the `LARP_CONTROLS_INI` entry in [Environment Variables](environment-variables.md) for the search order.
+
+---
+
+### 18. Can more than one person play on this PC, each with their own saves?
 Yes. The game's own **change profile** button on its start screen (where a console shows its account picker) opens a player picker over the picture: the players who have saves, the one playing marked, and **New player**, the first player with no saves yet, whose saves start in a folder of their own (`data\7952987A\saves\0009000000000002` and on; player 1 keeps `...0001`, the folder saves always had). **Up / Down** move, **A / Enter** plays as the player on the cursor, **B / Esc** keeps the player you had.
 - **Name a player:** **X / F2**, then type on the keys shown (pad: **A** types, **X** deletes, **LB / RB** switch the case, **Y** is done, **B** goes back) or on the keyboard (**Enter** done, **Esc** back). Up to 15 letters, digits, spaces and `- _ . '`; an empty name gives "Player N" back.
 - **Remove a player:** **Y / Delete**, asked first. Their saves are moved to `data\7952987A\removed-saves`, never deleted; the player playing now cannot be removed.
