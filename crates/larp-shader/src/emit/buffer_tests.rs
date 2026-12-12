@@ -1240,6 +1240,109 @@ pub(super) mod gpu {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// One sample per case of a one-row R32_FLOAT texture `width` wide (texel x holds x) through
+    /// an immediate sampler (words 0 to 2), by the MIMG opcode `op`, the coordinates unnormalised
+    /// or not; the case is (v1, v2, v3, 32). For `image_sample_d` (0x22) the body moves (u, v) to
+    /// v5, v6 and zeroes the gradients v1..v4. The cases the host read otherwise than `want`.
+    fn wrong_texels(
+        what: &str,
+        width: u32,
+        words: [u32; 3],
+        op: u32,
+        unorm: bool,
+        cases: &[[u32; 4]],
+        want: impl Fn(f32) -> f32,
+    ) -> Vec<String> {
+        let typed = Typed { slot: 1, format: DXGI_FORMAT_R32_FLOAT, stride: 0, view: TestView::Texture { width, levels: 1 } };
+        let mut body = vec![s_mov_b32(7, 0x80)];
+        body.extend([0x3D << 26 | 0x03 << 18 | 12 << 6 | 6 >> 1, 3 << 25]);
+        for (reg, word) in [(20, words[0]), (21, words[1]), (22, words[2])] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        if op == 0x22 {
+            body.push(vop1(0x001, 5, 256 + 1));
+            body.push(vop1(0x001, 6, 256 + 2));
+            for k in 1..5 {
+                body.push(vop1(0x001, k, 128));
+            }
+        }
+        let unrm = if unorm { 1 << 12 } else { 0 };
+        body.extend([0x3C << 26 | op << 18 | 0x108 | unrm, 1 | 3 << 16 | 5 << 21]);
+        let shader = build_cs_full(&body, true, [1, 1, 1], false, true, None, (|_| {}, |_| {}));
+        let mut wrong = Vec::new();
+        run_cases_with(&shader, cases, Some(typed), |backend, [u, ..], got| {
+            let (u, got) = (f32::from_bits(u), f32::from_bits(got));
+            let want = want(u);
+            if got != want {
+                wrong.push(format!("{backend}: {what}, width {width}, at {u}: read {got}, expected {want}"));
+            }
+        });
+        wrong
+    }
+
+    /// The texel a point sample at `u` of a row `width` wide reads on a 1/256 grid of a texel
+    /// that rounds (ties to even, then truncated).
+    fn rounded_texel(u: f32, width: u32) -> f32 {
+        let scaled = f64::from(u) * f64::from(width);
+        ((scaled * 256.0).round_ties_even() / 256.0).floor() as f32
+    }
+
+    /// An unnormalised point sample at a whole texel x = n reads texel n, through a rounding
+    /// sampler and a truncating one (n is on every grid). The translation divides x by the width
+    /// and the host's sampler multiplies it back: without the move an RX 9070 XT read n - 1 for
+    /// 1,919 of 1,920 texels of a row 1920 wide.
+    #[test]
+    fn unnormalised_point_samples_at_whole_texels_read_them() {
+        let mut wrong = Vec::new();
+        for width in [80u32, 1280, 1712, 1920] {
+            for (truncating, name) in [(0u32, "rounding"), (1 << 27, "truncating")] {
+                let cases: Vec<_> = (0..width).map(|n| [(n as f32).to_bits(), 0.5f32.to_bits(), 0, 32]).collect();
+                let what = format!("unnormalised image_sample_lz, {name} sampler");
+                wrong.extend(wrong_texels(&what, width, [0x92 | truncating, 0, 0], 0x27, true, &cases, f32::floor));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+    }
+
+    /// A point sample by gradients (`image_sample_d`, here zero ones) through a rounding sampler
+    /// without a mip filter reads the texel the grid rounds to at u = n * (1 / w), as the samples
+    /// at a named level do: the level is 0 without computing it.
+    #[test]
+    fn point_samples_by_gradients_on_a_texel_edge_read_the_texel_after_it() {
+        let mut wrong = Vec::new();
+        for width in [80u32, 1280, 1712] {
+            let cases: Vec<_> =
+                (0..width).map(|n| [(n as f32 * (1.0 / width as f32)).to_bits(), 0.5f32.to_bits(), 0, 32]).collect();
+            for (op, what) in [(0x22, "image_sample_d"), (0x27, "image_sample_lz")] {
+                wrong.extend(wrong_texels(what, width, [0x92, 0, 0], op, false, &cases, |u| rounded_texel(u, width)));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+    }
+
+    /// A gather at a texel centre u = (k + 1/2) * (1 / w) begins its footprint at texel k (channel
+    /// 0 of the result is the texel (u0, v1), the footprint's first column): the host's own gather
+    /// (`image_gather4_lz`) and the reads the translation makes for a gather at a level
+    /// (`image_gather4_l`), which began at k - 1 for 608 of 1,711 centres of a row 1712 wide.
+    #[test]
+    fn gathers_at_a_texel_centre_begin_at_its_texel() {
+        let mut wrong = Vec::new();
+        for width in [80u32, 1280, 1712] {
+            let cases: Vec<_> = (0..width - 1)
+                .map(|k| [((k as f32 + 0.5) * (1.0 / width as f32)).to_bits(), 0.5f32.to_bits(), 0, 32])
+                .collect();
+            let first = |u: f32| {
+                let scaled = f64::from(u) * f64::from(width);
+                ((scaled * 256.0).round_ties_even() / 256.0 - 0.5).floor().max(0.0) as f32
+            };
+            for (op, what) in [(0x47u32, "image_gather4_lz"), (0x44, "image_gather4_l at level 0")] {
+                wrong.extend(wrong_texels(what, width, [0x92, 0, 1 << 20 | 1 << 22], op, false, &cases, first));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+    }
+
     mod host_float_tests {
         use super::*;
 

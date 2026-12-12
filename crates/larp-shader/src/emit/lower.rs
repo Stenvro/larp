@@ -17584,29 +17584,42 @@ impl<'a> Lower<'a> {
             // so the tile classifier called 16x16 tiles of lit ground shadowed) was the first found,
             // and 3,365 of 19,090 listed programs take such samples, the sun shadow's tile
             // classifier and tiled cascade programs among them. The grid of the console's own part
-            // is not measured. Unnormalised coordinates, implicit levels, cubes, gathers,
-            // samplers with a linear mip filter, and samplers from the heap or chosen by control
-            // flow are left alone.
-            if op == 62
-                && !*unorm
+            // is not measured.
+            //
+            // Which samples: those at a named level (`image_sample_l`, `_lz`), whatever the
+            // sampler's levels; and every other sample (implicit level, bias, gradients,
+            // comparison) where the level is 0 without computing it: the sampler's levels are 0
+            // to 0 (as without a mip filter), the coordinates are unnormalised (level 0 alone), or
+            // a comparison at level zero with no bias up. Without the move an RX 9070 XT reads the
+            // texel before for 1,536 of 1,712 zero-gradient samples at u = n * (1 / w), w = 1712,
+            // and for 1,919 of 1,920 unnormalised samples at whole texels x = n, w = 1920 (the
+            // division by the width, which the sampler multiplies back, lands below n). Cubes,
+            // samples whose level the host derives (a point mip filter with an implicit level or
+            // gradients), and samplers from the heap or chosen by control flow are left alone.
+            if matches!(op, 60..=65)
                 && kind != 5
                 && let Source::Constant(w) = ss
                 && let [w0, w1, w2, w3, ..] = w[..]
-                && point_rounds(w0, w2)
+                // (unnormalised: a truncating point sampler too, whole texels are on every grid)
+                && point_rounds(if *unorm { w0 & !(1 << 27) } else { w0 }, w2)
+                && let sampler = super::StaticSampler::from_words([w0, w1, w2, w3])
+                && let named_level = name == "image_sample_l"
+                && let level_zero = (*unorm
+                    || sampler.max_lod == 0.0 && sampler.min_lod == 0.0
+                    || matches!(op, 62 | 65)
+                        && !named_level
+                        && sampler.mip_lod_bias <= 0.0
+                        && sampler.min_lod == 0.0)
+                && (op == 62 || level_zero)
             {
                 let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
                 let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
                 let zero = self.s.m.i32(0);
-                let sampler = super::StaticSampler::from_words([w0, w1, w2, w3]);
                 // The level the host's sampler reads: the named one (0 for `_lz`) plus the
                 // sampler's bias, within the sampler's levels, rounded half up (D3D's point mip
-                // filter), within the view's. It is level 0, with nothing to compute, when the
-                // sampler's levels are 0 to 0 (as without a mip filter) or for `_lz` with no
-                // bias up and no least level above 0.
-                let named_level = name == "image_sample_l";
-                let mip = if sampler.max_lod == 0.0 && sampler.min_lod == 0.0
-                    || !named_level && sampler.mip_lod_bias <= 0.0 && sampler.min_lod == 0.0
-                {
+                // filter), within the view's. It is level 0, with nothing to compute, where
+                // `level_zero` says so.
+                let mip = if level_zero {
                     zero
                 } else {
                     let bias = self.s.m.f32(sampler.mip_lod_bias.to_bits());
@@ -17848,6 +17861,7 @@ impl<'a> Lower<'a> {
                             .s
                             .op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
                         let half = self.s.m.f32(0.5f32.to_bits());
+                        let grid_half = self.s.m.f32((1.0f32 / 512.0).to_bits());
                         let one = self.s.m.f32(1.0f32.to_bits());
                         let (mut lo, mut hi) = ([iu; 2], [iu; 2]);
                         for k in 0..2 {
@@ -17856,6 +17870,12 @@ impl<'a> Lower<'a> {
                             let last = self.s.m.bin(c, Bin::Sub, n, one);
                             let t = self.s.m.bin(c, Bin::Mul, cs[k], n);
                             let t = self.s.m.bin(c, Bin::Sub, t, half);
+                            // Half a step of the sampler's 1/256 grid up, as for point samples
+                            // above: at a texel centre u = (k + 1/2) * (1 / n) the product lands
+                            // below k + 1/2 for about a third of k (608 of 1,711 at n = 1712 on an
+                            // RX 9070 XT and on WARP) and the footprint began one texel before the
+                            // one the host's own gather (and the console's grid) begins at.
+                            let t = self.s.m.bin(c, Bin::Add, t, grid_half);
                             let first = self.unary(27, t); // round down
                             // The offset word's field (0 without one).
                             let by = self.s.m.cast(c, Cast::SiToFp, os[k], f32t);
