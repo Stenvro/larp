@@ -117,3 +117,11 @@ On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident
 ### 15. Why does `larp.exe` connect to the internet (an Akamai address) with frame generation on?
 - That connection is the NVIDIA Streamline runtime's, not LarpCity's: larp has no HTTP client, update check, or telemetry of its own, and the title's own imports cannot reach out either (audited on [#4540](https://github.com/larpcity/larp/issues/4540) against the v1.3.0 source behind that report). With frame generation active, Streamline runs inside `larp.exe`, so its traffic shows the `larp.exe` process name and an Akamai CDN address; the reporter on #4540 confirmed it was Streamline, and their runs without frame generation made no connection.
 - To stop it: turn frame generation off in `F10 → Picture`, or block outbound traffic for `larp.exe` in Windows Firewall. Note the second can break frame generation itself — Streamline is a vendor runtime inside the process, and larp does not intercept its network stack to filter it selectively.
+
+---
+
+### 16. Can more than one person play on this PC, each with their own saves?
+Yes. The game's own **change profile** button on its start screen (where a console shows its account picker) opens a player picker over the picture: the players who have saves, the one playing marked, and **New player**, the first player with no saves yet, whose saves start in a folder of their own (`data\7952987A\saves\0009000000000002` and on; player 1 keeps `...0001`, the folder saves always had). **Up / Down** move, **A / Enter** plays as the player on the cursor, **B / Esc** keeps the player you had.
+- **Name a player:** **X / F2**, then type on the keys shown (pad: **A** types, **X** deletes, **LB / RB** switch the case, **Y** is done, **B** goes back) or on the keyboard (**Enter** done, **Esc** back). Up to 15 letters, digits, spaces and `- _ . '`; an empty name gives "Player N" back.
+- **Remove a player:** **Y / Delete**, asked first. Their saves are moved to `data\7952987A\removed-saves`, never deleted; the player playing now cannot be removed.
+- The names and the player last picked (who plays at the next start) are kept in `saves\players.ini`. Graphics settings (`settings.ini`) and the caches are shared by every player.
